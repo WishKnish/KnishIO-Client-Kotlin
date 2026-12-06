@@ -133,6 +133,12 @@ class Wallet @JvmOverloads constructor(
   }
 
   companion object {
+    /**
+     * Domain tag prepended to the wallet key before deriving the ML-DSA-87 seed. SHAKE256 output is
+     * prefix-extendable, so without it the ML-DSA seed would equal the first 32 bytes of the ML-KEM
+     * seed (docs/ML_DSA_SPECIFICATION.md §3).
+     */
+    private const val ML_DSA_SEED_DOMAIN_TAG = "KnishIO-ML-DSA-87|"
 
     @JvmStatic
     @JvmOverloads
@@ -661,6 +667,33 @@ class Wallet @JvmOverloads constructor(
     val pqSeed = org.bouncycastle.util.encoders.Hex.decode(pqSeedHex)
     val (ek, dk) = MlKemBackend.instance.keygenFromSeed(pqSeed, parameterSet)
     return java.security.KeyPair(MlKemRawPublicKey(ek), MlKemRawPrivateKey(dk))
+  }
+
+  /** `generateSecret("KnishIO-ML-DSA-87|" + key, 64)` as 32 bytes, or `null` without a key. Never cached. */
+  private fun deriveMlDsaSeed(): ByteArray? {
+    val walletKey = key ?: return null
+    return org.bouncycastle.util.encoders.Hex.decode(Crypto.generateSecret(ML_DSA_SEED_DOMAIN_TAG + walletKey, 64))
+  }
+
+  /** ML-DSA-87 (FIPS 204) public key derived from this wallet's key, base64-encoded; `null` without a key. */
+  fun mldsaPublicKey(): String? {
+    val seed = deriveMlDsaSeed() ?: return null
+    try {
+      return java.util.Base64.getEncoder().encodeToString(MlDsa87.publicKeyFromSeed(seed))
+    } finally {
+      seed.fill(0)
+    }
+  }
+
+  /** Signs [message] with this wallet's ML-DSA-87 key (pure, empty context, hedged). */
+  @Throws(IllegalStateException::class)
+  fun signMlDsa(message: ByteArray): ByteArray {
+    val seed = checkNotNull(deriveMlDsaSeed()) { "KnishIO: wallet has no key for ML-DSA signing" }
+    try {
+      return MlDsa87.sign(seed, message)
+    } finally {
+      seed.fill(0)
+    }
   }
 
   /**

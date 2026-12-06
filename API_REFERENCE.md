@@ -188,6 +188,8 @@ ML-KEM public key), `balance`, `batchId`, `tokenUnits`, `characters`, `otsVersio
 | `decryptMessage(encryptedData: Map<String, String>): String?` | Decrypts an envelope addressed to this wallet; `null` on failure. |
 | `encryptStringML(message: String, recipientPubkey: String): String` | The CipherHash form: JSON `{ hashShare(recipientPubkey): envelope }`, in the wallet's own parameter set; a recipient key of the wrong length is rejected. |
 | `decryptMyMessageML(message: Map<String, Map<String, String>>): String?` | Reads a CipherHash map addressed to either of this wallet's ML-KEM identities (1024 or 768). |
+| `mldsaPublicKey(): String?` | ML-DSA-87 public key, base64; `null` without a key; experimental. |
+| `signMlDsa(message: ByteArray): ByteArray` | Hedged ML-DSA-87 signature, empty context; experimental. |
 
 ```kotlin
 val sender = Wallet(secret = secret, token = "USER")
@@ -330,6 +332,10 @@ Mutation classes (`mutation`): `MutationProposeMolecule` and its subclasses
 | `Crypto.hashShare(key: String, characters: String = "BASE64"): String` | The key under which a CipherHash map addresses a recipient. |
 | `Wallet.generatePrivateKey`, `Wallet.generatePublicKey` | One-time keys and addresses (see [Wallet](#wallet)). |
 | `Atom.hashAtoms(atoms, output = "base17")` | Molecular hash. |
+| `MlDsa87.publicKeyFromSeed(seed: ByteArray): ByteArray` | ML-DSA-87 (FIPS 204) public key (2,592 bytes) from a 32-byte seed; experimental library primitive. |
+| `MlDsa87.sign(seed: ByteArray, message: ByteArray, context: ByteArray = ByteArray(0)): ByteArray` | Hedged ML-DSA-87 signature (4,627 bytes); context up to 255 bytes, else `IllegalArgumentException`. |
+| `MlDsa87.signDeterministic(seed: ByteArray, message: ByteArray, context: ByteArray = ByteArray(0)): ByteArray` | FIPS 204 deterministic variant (rnd = 0); same inputs give the same signature. FIPS 204 prefers hedged signing where side channels matter. |
+| `MlDsa87.verify(publicKey: ByteArray, message: ByteArray, signature: ByteArray, context: ByteArray = ByteArray(0)): Boolean` | Whether the signature is valid; never throws (bad lengths or an over-long context give `false`). |
 
 ```kotlin
 val secret = Crypto.generateSecret("user@example.com:password:salt")

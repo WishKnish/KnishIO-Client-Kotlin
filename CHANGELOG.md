@@ -16,6 +16,19 @@ not substantiate a detail, the entry says so instead of guessing.
 
 ## [Unreleased]
 
+### Added
+
+- ML-DSA-87 (FIPS 204) on the BouncyCastle 1.86 lightweight API, as a library-level primitive
+  (not a ledger signature scheme): `libraries.MlDsa87` with `publicKeyFromSeed`, `sign` (hedged),
+  `signDeterministic` (FIPS 204 deterministic variant, rnd = 32 zero bytes) and `verify`, all pure
+  ML-DSA-87 with an optional context string of up to `CONTEXT_MAX_BYTES` = 255 bytes (longer:
+  `IllegalArgumentException` when signing, `false` when verifying); the private key is the 32-byte
+  seed. `Wallet.mldsaPublicKey()` / `Wallet.signMlDsa()` (experimental, hedged, empty context)
+  derive the seed as `generateSecret("KnishIO-ML-DSA-87|" + key, 64)` on every call; nothing is
+  stored on the wallet. Checked against the shared `mldsa-vectors.json` 1.1.0, including context
+  cases and NIST ACVP keyGen/sigVer samples (`MlDsaVectorsTest`). Command-line helper for the
+  cross-SDK matrix: `wishKnish.knishIO.client.libraries.MlDsaCliKt` in the shadow jar.
+
 ## [1.7.0] — 2026-11-17
 
 ### Upgrade notes

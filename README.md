@@ -59,6 +59,14 @@ bundle under GraalJS instead, with byte-identical results. The SDK does not brin
 application that selects noble adds `org.graalvm.polyglot:polyglot` and `org.graalvm.polyglot:js`
 (the SDK is built against 25.5.5.0.3) to its own dependencies.
 
+## ML-DSA-87 (FIPS 204), experimental
+
+`wishKnish.knishIO.client.libraries.MlDsa87` provides ML-DSA-87: a public key from a 32-byte seed, hedged signing (`sign`, the default), the FIPS 204 deterministic variant (`signDeterministic`, for reproducible signatures; FIPS 204 prefers hedged signing where side channels matter) and verification (`verify`), each with an optional context string of up to 255 bytes. `wallet.mldsaPublicKey()` and `wallet.signMlDsa(message)` use a key derived from the wallet.
+
+This is a library-level primitive. Molecules are still signed with WOTS+; nothing on the ledger uses ML-DSA, and the wallet key derivation may change before it does.
+
+Backend: BouncyCastle. Specification and test vectors: `docs/ML_DSA_SPECIFICATION.md` and `sdks/shared-test-results/mldsa-vectors.json` in the KnishIOClientSDK repository.
+
 ## Basic Usage
 
 The purpose of the Knish.IO SDK is to expose various ledger functions to new or existing applications.
