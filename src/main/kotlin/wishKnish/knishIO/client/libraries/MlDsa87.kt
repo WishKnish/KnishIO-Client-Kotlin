@@ -71,7 +71,7 @@ object MlDsa87 {
   @Throws(IllegalArgumentException::class)
   fun signDeterministic(seed: ByteArray, message: ByteArray, context: ByteArray = ByteArray(0)): ByteArray {
     requireContext(context)
-    // A bare private key (no ParametersWithRandom) makes BouncyCastle 1.86 sign with rnd = 0^32.
+    // A bare private key (no ParametersWithRandom) makes BouncyCastle sign with rnd = 0^32.
     return generate(withContext(privateKey(seed), context), message)
   }
 

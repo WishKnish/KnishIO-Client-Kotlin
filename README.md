@@ -37,7 +37,7 @@ dependencies {
 
 **Requirements:**
 - JDK 17 or higher — the published jar is Java 17 bytecode (class file major version 61)
-- Gradle 9.x to build from source (the wrapper pins 9.8.2)
+- Gradle 9.x to build from source (the wrapper pins 9.9.2)
 - Kotlin 2.3 or higher to consume 1.7.0 — it is built with Kotlin 2.4.21 and emits
   `@Metadata(mv = [2, 4, 0])`, which Kotlin compilers older than 2.3 cannot read. 0.9.4 and
   earlier emitted `mv = [2, 0]` and only required Kotlin 2.0.
@@ -57,7 +57,7 @@ BouncyCastle, AES-GCM from the JDK. This SDK has no native `kcore` backend (the 
 and Rust SDKs can load one); the opt-in `-Dknishio.mlkem.backend=noble` runs the noble ML-KEM
 bundle under GraalJS instead, with byte-identical results. The SDK does not bring GraalJS in: an
 application that selects noble adds `org.graalvm.polyglot:polyglot` and `org.graalvm.polyglot:js`
-(the SDK is built against 25.5.5.0.3) to its own dependencies.
+(the SDK is built against 25.6.5.1) to its own dependencies.
 
 ## ML-DSA-87 (FIPS 204), experimental
 

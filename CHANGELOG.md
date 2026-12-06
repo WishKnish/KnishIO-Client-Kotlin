@@ -18,7 +18,7 @@ not substantiate a detail, the entry says so instead of guessing.
 
 ### Added
 
-- ML-DSA-87 (FIPS 204) on the BouncyCastle 1.86 lightweight API, as a library-level primitive
+- ML-DSA-87 (FIPS 204) on the BouncyCastle 1.87 lightweight API, as a library-level primitive
   (not a ledger signature scheme): `libraries.MlDsa87` with `publicKeyFromSeed`, `sign` (hedged),
   `signDeterministic` (FIPS 204 deterministic variant, rnd = 32 zero bytes) and `verify`, all pure
   ML-DSA-87 with an optional context string of up to `CONTEXT_MAX_BYTES` = 255 bytes (longer:
@@ -28,6 +28,13 @@ not substantiate a detail, the entry says so instead of guessing.
   stored on the wallet. Checked against the shared `mldsa-vectors.json` 1.1.0, including context
   cases and NIST ACVP keyGen/sigVer samples (`MlDsaVectorsTest`). Command-line helper for the
   cross-SDK matrix: `wishKnish.knishIO.client.libraries.MlDsaCliKt` in the shadow jar.
+
+### Changed
+
+- **Toolchain and dependency currency**: BouncyCastle 1.86 → 1.87 (core and Android),
+  kotlinx-serialization-json 1.12.0 → 1.13.0, GraalVM polyglot 25.5.5.0.3 → 25.6.5.1,
+  graphql-java 26.1 → 26.2, MockK 1.14.11 → 1.14.12, CycloneDX 3.5.1 → 3.6.1, Gradle wrapper
+  9.8.2 → 9.9.2, Android Gradle Plugin 9.5.1 → 9.5.3.
 
 ## [1.7.0] — 2026-11-17
 
