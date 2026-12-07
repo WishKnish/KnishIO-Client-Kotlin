@@ -16,6 +16,8 @@ not substantiate a detail, the entry says so instead of guessing.
 
 ## [Unreleased]
 
+## [1.8.0] — 2026-12-07
+
 ### Added
 
 - ML-DSA-87 (FIPS 204) on the BouncyCastle 1.87 lightweight API, as a library-level primitive
@@ -812,7 +814,8 @@ milestone. Runbook: `docs/sdk-release-audit-2026-06-29.md` (monorepo).
 > real releases because this file defines `[1.0.0]:` and `[1.1.0]:` link targets
 > at the bottom; the link destinations are correct, the surrounding plan text is not.
 
-[Unreleased]: https://github.com/WishKnish/KnishIO-Client-Kotlin/compare/v1.7.0...HEAD
+[Unreleased]: https://github.com/WishKnish/KnishIO-Client-Kotlin/compare/v1.8.0...HEAD
+[1.8.0]: https://github.com/WishKnish/KnishIO-Client-Kotlin/releases/tag/v1.8.0
 [1.7.0]: https://github.com/WishKnish/KnishIO-Client-Kotlin/releases/tag/v1.7.0
 [1.6.1]: https://github.com/WishKnish/KnishIO-Client-Kotlin/releases/tag/v1.6.1
 [1.6.0]: https://github.com/WishKnish/KnishIO-Client-Kotlin/releases/tag/v1.6.0

@@ -14,8 +14,8 @@ This is the official Kotlin/Java implementation of the Knish.IO client SDK. Its 
 ### Gradle
 ```kotlin
 dependencies {
-    implementation("io.knish:knishio-client-kotlin:1.7.0")
-    implementation("io.knish:knishio-client-kotlin-android:1.7.0") // Android only: AndroidKeystoreSecretStorageProvider (AAR, minSdk 31)
+    implementation("io.knish:knishio-client-kotlin:1.8.0")
+    implementation("io.knish:knishio-client-kotlin-android:1.8.0") // Android only: AndroidKeystoreSecretStorageProvider (AAR, minSdk 31)
 }
 ```
 
