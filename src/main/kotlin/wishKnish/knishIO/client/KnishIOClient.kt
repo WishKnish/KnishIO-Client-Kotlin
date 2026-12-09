@@ -91,7 +91,8 @@ class KnishIOClient @JvmOverloads constructor(
   insecureTls: Boolean = false,
   secretStorage: SecretStorageProvider? = null,
   @JvmField val mlkemParameterSet: Int = 1024,
-  otsVersion: Int = 2
+  otsVersion: Int = 2,
+  validatorKeyFingerprint: String? = null
 ) : Closeable {
   /**
    * OTS version of the keys this client creates from its secret: 2 (default) or 1. Wallets the
@@ -106,7 +107,7 @@ class KnishIOClient @JvmOverloads constructor(
   @JvmField var authTokenObjects = mutableMapOf<String, AuthToken?>()
   private var authToken: AuthToken? = null
   @JvmField var authInProcess: Boolean = false
-  private val client = HttpClient(getRandomUri(), insecureTls = insecureTls)
+  private val client = HttpClient(getRandomUri(), insecureTls = insecureTls, validatorKeyFingerprint = validatorKeyFingerprint)
   private var secret = ""
   @JvmField var bundle = ""
   @JvmField var remainderWallet: Wallet? = null
@@ -340,8 +341,16 @@ class KnishIOClient @JvmOverloads constructor(
   }
 
   fun setAuthToken(authToken: AuthToken) {
-    authTokenObjects[uri()] = authToken
-    client().setAuthData(authToken.getAuthData())
+    val uriKey = uri()
+    val previous = authTokenObjects[uriKey]
+    authTokenObjects[uriKey] = authToken
+    try {
+      client().setAuthData(authToken.getAuthData())
+    } catch (e: CodeException) {
+      // A token whose validator key the pin refused is not kept for later requests.
+      authTokenObjects[uriKey] = previous
+      throw e
+    }
     this.authToken = authToken
   }
 

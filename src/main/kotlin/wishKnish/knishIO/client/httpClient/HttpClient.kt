@@ -97,7 +97,9 @@ import wishKnish.knishIO.client.exception.CodeException
 import java.io.Closeable
 import java.net.URI
 import java.security.GeneralSecurityException
+import java.security.MessageDigest
 import java.security.cert.X509Certificate
+import java.util.Base64
 import javax.net.ssl.SSLContext
 import javax.net.ssl.X509TrustManager
 import kotlin.jvm.Throws
@@ -107,7 +109,8 @@ import kotlinx.serialization.json.Json as KotlinJson
 class HttpClient @JvmOverloads constructor(
   @JvmField var uri: URI,
   @JvmField var encrypt: Boolean = false,
-  @JvmField var insecureTls: Boolean = false
+  @JvmField var insecureTls: Boolean = false,
+  validatorKeyFingerprint: String? = null
 ) : Closeable {
 
   companion object {
@@ -123,7 +126,44 @@ class HttpClient @JvmOverloads constructor(
       coerceInputValues = true
       encodeDefaults = true
     }
+
+    private val fingerprintPattern = Regex("^[0-9a-fA-F]{64}$")
+
+    /** Validates a pinned fingerprint (64 hex characters, either case) and lowercases it. */
+    @JvmStatic
+    @Throws(CodeException::class)
+    fun normalizeValidatorKeyFingerprint(fingerprint: String?): String? {
+      if (fingerprint == null) {
+        return null
+      }
+      if (!fingerprintPattern.matches(fingerprint)) {
+        throw CodeException("validatorKeyFingerprint must be 64 hex characters")
+      }
+      return fingerprint.lowercase()
+    }
+
+    /**
+     * Lowercase hex SHA-256 of the raw ML-KEM key bytes (the validator's kem_fingerprint rule),
+     * or null when the key is not strict standard base64.
+     */
+    private fun keyFingerprint(pubkey: String): String? {
+      val raw = try {
+        Base64.getDecoder().decode(pubkey)
+      } catch (e: IllegalArgumentException) {
+        return null
+      }
+      return MessageDigest.getInstance("SHA-256").digest(raw).joinToString("") { "%02x".format(it) }
+    }
   }
+
+  /**
+   * Optional pin: lowercase hex SHA-256 of the validator's ML-KEM public key. When set, a key
+   * received with the auth data must match it, or the auth data is refused and nothing is stored.
+   */
+  var validatorKeyFingerprint: String? = normalizeValidatorKeyFingerprint(validatorKeyFingerprint)
+    set(value) {
+      field = normalizeValidatorKeyFingerprint(value)
+    }
 
   @JvmField var authToken = ""
   @JvmField var pubkey: String? = null
@@ -279,7 +319,16 @@ class HttpClient @JvmOverloads constructor(
     return query(request)
   }
 
+  @Throws(CodeException::class)
   fun setAuthData(data: ClientTokenData) {
+    validatorKeyFingerprint?.let { pinned ->
+      if (data.pubkey.isEmpty()) {
+        throw CodeException("Validator sent no ML-KEM key; a fingerprint is pinned")
+      }
+      if (keyFingerprint(data.pubkey) != pinned) {
+        throw CodeException("Validator ML-KEM key does not match the pinned fingerprint")
+      }
+    }
     pubkey = data.pubkey
     wallet = data.wallet
     authToken = data.token

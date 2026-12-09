@@ -16,6 +16,15 @@ not substantiate a detail, the entry says so instead of guessing.
 
 ## [Unreleased]
 
+### Added
+
+- Validator key pin: the last constructor parameter `validatorKeyFingerprint` of `KnishIOClient`
+  and `HttpClient` (64 hex characters, the lowercase hex SHA-256 of the validator's raw ML-KEM
+  public key, as the validator computes its `kem_fingerprint`). With a pin set,
+  `HttpClient.setAuthData` throws `CodeException` for a key that is empty, not strict base64 or of
+  another fingerprint, before anything is stored, and `KnishIOClient.setAuthToken` keeps no refused
+  token. Without it, any key is accepted as before.
+
 ## [1.8.0] — 2026-12-07
 
 ### Added
