@@ -4,7 +4,7 @@ import com.vanniktech.maven.publish.KotlinJvm
 import org.gradle.api.component.AdhocComponentWithVariants
 
 plugins {
-  val kotlinVersion = "2.4.21"
+  val kotlinVersion = "2.5.0"
 
   kotlin("jvm") version kotlinVersion
   kotlin("plugin.serialization") version kotlinVersion
@@ -42,7 +42,7 @@ repositories {
 }
 
 dependencies {
-  val ktorVersion = "3.6.1"
+  val ktorVersion = "3.6.2"
   val coroutinesVersion = "1.11.0"
   val serializationVersion = "1.13.0"
   val bouncyCastleVersion = "1.87"
@@ -84,7 +84,7 @@ dependencies {
   // Testing dependencies
   testImplementation(kotlin("test"))
   testImplementation("org.junit.jupiter:junit-jupiter:6.1.3")
-  testImplementation("io.mockk:mockk:1.14.12")
+  testImplementation("io.mockk:mockk:1.14.13")
   testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:$coroutinesVersion")
   testImplementation("io.strikt:strikt-core:0.35.1")
 }
