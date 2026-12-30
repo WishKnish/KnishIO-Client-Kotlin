@@ -129,7 +129,8 @@ class SecretHandlingTest {
     val storage = spyk(AesGcmSecretStorageProvider(defaultPassphrase = "fleet-audit-pass"))
     storage.storeSecret(bundle, secret, StorageOptions(label = "Client Key"))
 
-    val pointer = Wallet(secret, "USER", "c0ffee00".repeat(8))
+    val pointer = Wallet(secret, "USER")
+    var head = pointer.position!! to pointer.address!!
     val authPayload = """{\"token\":\"auth-token\",\"time\":3600,\"key\":\"server-key\",\"pubkey\":\"server-key\",\"encrypt\":false,\"expiresAt\":2000000000}"""
     val proposals = mutableListOf<Molecule>()
 
@@ -137,11 +138,12 @@ class SecretHandlingTest {
     try {
       every { anyConstructed<HttpClient>().query(any()) } answers {
         check(firstArg<Any>() is ContinuId) { "unexpected query ${firstArg<Any>()::class.simpleName}" }
-        """{"data":{"ContinuId":{"address":"${pointer.address}","bundleHash":"$bundle","tokenSlug":"USER","position":"${pointer.position}","amount":"0"}}}"""
+        """{"data":{"ContinuId":{"address":"${head.second}","bundleHash":"$bundle","tokenSlug":"USER","position":"${head.first}","amount":"0"}}}"""
       }
       every { anyConstructed<HttpClient>().mutate(any()) } answers {
         val molecule = firstArg<MoleculeMutation>().variables.molecule
         proposals.add(molecule)
+        molecule.atoms.first { it.isotope == 'I' }.let { head = it.position to it.walletAddress }
         """{"data":{"ProposeMolecule":{"molecularHash":"${molecule.molecularHash}","status":"accepted","payload":"$authPayload"}}}"""
       }
 

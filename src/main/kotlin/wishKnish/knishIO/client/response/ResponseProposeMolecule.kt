@@ -4,6 +4,7 @@ package wishKnish.knishIO.client.response
 
 
 import wishKnish.knishIO.client.Molecule
+import wishKnish.knishIO.client.data.RecoveryHandle
 import wishKnish.knishIO.client.data.json.response.mutation.molecule.MoleculeResponse
 import wishKnish.knishIO.client.mutation.MutationProposeMolecule
 import wishKnish.knishIO.client.data.graphql.types.Molecule as ProposeMolecule
@@ -15,6 +16,14 @@ open class ResponseProposeMolecule(
 ) : Response(query, json, "data.ProposeMolecule") {
   var clientMolecule: Molecule? = null
 
+  /**
+   * The rejected molecule, null after an acceptance. When the reason was temporary (a validator that
+   * is catching up, a storage stop, an inactive cell), `KnishIOClient.resubmit(handle)` sends the
+   * identical molecule again. The handle holds a secret: do not log its JSON form.
+   */
+  var handle: RecoveryHandle? = null
+    internal set
+
   init {
     clientMolecule = query.molecule()
   }
@@ -24,7 +33,7 @@ open class ResponseProposeMolecule(
   }
 
   override fun data(): ProposeMolecule? {
-    return super.data() as? ProposeMolecule
+    return (response as MoleculeResponse).data?.ProposeMolecule
   }
 
   fun clientMolecule(): Molecule? {

@@ -230,6 +230,13 @@ class Wallet @JvmOverloads constructor(
     private val HEX_PATTERN = Regex("[0-9A-Fa-f]+")
 
     /**
+     * The number the key derivation takes from [position]: its hex value, or that of its hash when it
+     * is not hex. Positions with the same number (another case, other leading zeros) have the same key.
+     */
+    internal fun positionNumber(position: String): BigInteger =
+      BigInteger(if (HEX_PATTERN.matches(position)) position else Shake256.hash(position, 32), 16)
+
+    /**
      * Generates a private key for the given parameters.
      *
      * [otsVersion] 1 yields a 2048-hex key (16 chains); 2 yields an 8192-hex key (64 chains).
@@ -258,15 +265,8 @@ class Wallet @JvmOverloads constructor(
       // Converting secret to bigInt
       val bigIntSecret = BigInteger(secretHex, 16)
 
-      // Convert position to hex if it's not already valid hex
-      val positionHex = if (HEX_PATTERN.matches(position)) {
-        position
-      } else {
-        Shake256.hash(position, 32)
-      }
-
       // Adding new position to the user secret to produce the indexed key
-      val indexedKey = bigIntSecret.add(BigInteger(positionHex, 16))
+      val indexedKey = bigIntSecret.add(positionNumber(position))
 
       // Convert to hex string without padding (matches JS implementation)
       val indexedKeyHex = indexedKey.toString(16).lowercase()

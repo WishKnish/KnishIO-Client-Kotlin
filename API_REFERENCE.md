@@ -47,7 +47,7 @@ val client = KnishIOClient(
 
 | Method | Description |
 |---|---|
-| `requestAuthToken(secret: String? = null, seed: String? = null, cellSlug: String? = null, encrypt: Boolean = false): AuthToken` | Logs in and stores the token. The secret is `secret`, else `Crypto.generateSecret(seed)`, else the secret in the client's `SecretStorageProvider`; with none of these it requests a guest token. Throws `UnauthenticatedException` when the node rejects the login. Encrypted transport is switched on or off to match `encrypt`. |
+| `requestAuthToken(secret: String? = null, seed: String? = null, cellSlug: String? = null, encrypt: Boolean = false): AuthToken` | Logs in and stores the token. The secret is `secret`, else `Crypto.generateSecret(seed)`, else the secret in the client's `SecretStorageProvider`; with none of these it requests a guest token. Throws `UnauthenticatedException` when the node rejects the login. Encrypted transport is switched on or off to match `encrypt`. `cellSlug` becomes the client's cell; when omitted the current one is kept, and changing it drops the previous cell's sessions. |
 | `authorize(secret: String? = null, cellSlug: String? = null, encrypt: Boolean = false): AuthToken` | The same login with an explicit secret (`null` = guest). |
 | `setAuthToken(authToken: AuthToken)` / `getAuthToken(): AuthToken?` | Set or read the session token (e.g. one restored with `AuthToken.restore(snapshot, secret)`). |
 | `setSecret(value: String): KnishIOClient` | Sets the secret and derives the bundle hash. |
@@ -98,7 +98,9 @@ result?.instances.orEmpty().forEach { instance ->
 
 Each builds and signs a molecule (signed by the identity's ContinuID head wallet, or by the token
 wallet that pays), verifies it locally (`Molecule.verify`, which throws on a failure) and sends
-it. The result is a `ResponseProposeMolecule`.
+it once. The result is a `ResponseProposeMolecule`. When the ContinuID head cannot be read, the
+operation throws `InvalidResponseException` before signing. When the verdict does not come back, it
+throws `UnknownOutcomeException` (see [Unknown outcomes](#unknown-outcomes)).
 
 | Method | Description |
 |---|---|
@@ -128,6 +130,27 @@ if (response.success()) {
     println("Rejected: ${response.reason()}")
 }
 ```
+
+### Unknown outcomes
+
+| Method | Description |
+|---|---|
+| `resolveOutcome(handle: RecoveryHandle): ProposalOutcome` | Asks the validator the molecule was sent to. `status` is `ACCEPTED`, `REJECTED`, `PENDING` or `UNKNOWN`, `reason` the explanation if there is one. Works without a session on a validator that has `RecoverMolecule`; otherwise it asks by hash under the current session. Never signs, submits or logs in. |
+| `resubmit(handle: RecoveryHandle): ResponseProposeMolecule` | Sends the identical signed molecule once more. A write without a live session is preceded by a login from a new `AUTH` wallet, whose session is dropped afterwards; if that login fails, nothing is sent. When the node refuses it again with an HTTP status, it throws `HttpStatusException`; after a 401 (the node no longer knows the session) call it again: it then logs in. Throws `UnknownOutcomeException` again when the reply does not state the verdict (also when the validator already holds the molecule). |
+
+`UnknownOutcomeException` has `molecularHash` and `handle`. `HttpStatusException.handle` is the handle
+of a write or login the node refused with an HTTP status, `UnsentMoleculeException.handle` that of one
+which could not be sent: `resubmit` it. `RecoveryHandle.toJson()` and
+`RecoveryHandle.fromJson(json)` keep a handle across restarts; the JSON holds a secret and the
+signed molecule, so store it protected and do not log it.
+
+Within one process, no client signs a second molecule for an identity at a position where one was already
+signed, whether that one was accepted, rejected, refused, is unknown or was not sent. A molecule signed
+outside the client counts from its submission through the client. While the ledger still reports such a
+position as the head, writes and logins throw `UnknownOutcomeException` with the earlier molecule's handle,
+or `InvalidResponseException` when that molecule was decided and only a lagging validator reports it.
+The record is in memory: other processes and earlier runs are not covered. While the outcome of a login is
+unknown, no operation logs in by itself.
 
 ### Building molecules yourself
 
@@ -309,7 +332,7 @@ returned no GraphQL errors, and `status()` is the first error message.
 `ResponseProposeMolecule` (every ledger operation) differs: `success()` is true when the
 molecule's status is `accepted`; `status()` is that status, `reason()` the rejection reason,
 `data()` the molecule as the node recorded it (`molecularHash`, `status`, `reason`, `createdAt`),
-and `clientMolecule()` the molecule that was sent.
+`clientMolecule()` the molecule that was sent, and `handle` its `RecoveryHandle` when it was rejected.
 
 ## Queries and Mutations
 
@@ -348,7 +371,11 @@ All are in `exception` and extend `BaseException` (a `RuntimeException`).
 
 - Session: `UnauthenticatedException` (no secret, or the node rejected the login),
   `SecretStorageException`, `CodeException` (an invalid query or mutation class, or an
-  operation's internal error), `InvalidResponseException`.
+  operation's internal error), `InvalidResponseException` (also an unreadable ContinuID head).
+- Transport of writes: `UnknownOutcomeException` (the ledger's verdict is not known),
+  `HttpStatusException` (the node refused the request; `status` is the HTTP status, `handle` the
+  refused molecule if there was one), `UnsentMoleculeException` (an `ExecutionException`: signed, but
+  not sent). Every SDK exception has `handle`, null when the failed operation had signed nothing.
 - Balance and transfer: `BalanceInsufficientException`, `TransferBalanceException`,
   `TransferRemainderException`, `TransferMalformedException`, `TransferMismatchedException`,
   `TransferToSelfException`, `TransferUnbalancedException`, `NegativeAmountException`.

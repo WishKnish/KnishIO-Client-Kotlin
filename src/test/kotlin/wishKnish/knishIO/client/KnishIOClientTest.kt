@@ -23,10 +23,12 @@ import wishKnish.knishIO.client.data.json.variables.ContinuIdVariable
 import wishKnish.knishIO.client.data.json.variables.MetaTypeVariable
 import wishKnish.knishIO.client.data.json.variables.MoleculeMutationVariable
 import wishKnish.knishIO.client.exception.AtomsMissingException
+import wishKnish.knishIO.client.exception.InvalidResponseException
 import wishKnish.knishIO.client.exception.WalletShadowException
 import wishKnish.knishIO.client.mutation.MutationCreateMeta
 import wishKnish.knishIO.client.mutation.MutationProposeMolecule
 import wishKnish.knishIO.client.exception.UnauthenticatedException
+import wishKnish.knishIO.client.exception.UnknownOutcomeException
 import wishKnish.knishIO.client.exception.BalanceInsufficientException
 import wishKnish.knishIO.client.exception.WrongTokenTypeException
 import wishKnish.knishIO.client.httpClient.HttpClient
@@ -40,7 +42,8 @@ class KnishIOClientTest {
     
     private lateinit var client: KnishIOClient
     private val testUri = URI("https://knish-test.io/graphql")
-    private val testSecret = "test-secret-for-client"
+    // Random per test: spent positions are remembered for the whole process.
+    private val testSecret = "test-secret-for-client-${Wallet.generatePosition()}"
     
     @BeforeEach
     fun setup() {
@@ -323,18 +326,26 @@ class KnishIOClientTest {
         mockkConstructor(HttpClient::class)
         try {
             val authPayload = """{\"token\":\"auth-token\",\"time\":3600,\"key\":\"server-key\",\"pubkey\":\"server-key\",\"encrypt\":false,\"expiresAt\":2000000000}"""
-            every { anyConstructed<HttpClient>().mutate(any()) } returns
-                """{"data":{"ProposeMolecule":{"molecularHash":"auth-hash","status":"accepted","payload":"$authPayload"}}}"""
+            every { anyConstructed<HttpClient>().mutate(any()) } answers {
+                val hash = firstArg<MoleculeMutation>().variables.molecule.molecularHash
+                """{"data":{"ProposeMolecule":{"molecularHash":"$hash","status":"accepted","payload":"$authPayload"}}}"""
+            }
 
             val spyClient = spyk(KnishIOClient(listOf(testUri)))
             val bundle = Crypto.generateBundleHash(testSecret)
-            val continuIdPosition = "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+            val continuIdPosition = Wallet.generatePosition()
             val continuIdWallet = Wallet(testSecret, "USER", continuIdPosition)
             val continuIdResponse = ResponseContinuId(
                 QueryContinuId(HttpClient(testUri)),
                 """{"data":{"ContinuId":{"address":"${continuIdWallet.address}","bundleHash":"$bundle","tokenSlug":"USER","position":"$continuIdPosition","amount":"0"}}}"""
             )
-            every { spyClient.queryContinuId(any(), "USER") } returns continuIdResponse
+            // The accepted login moved the head.
+            val nextPosition = "beef".repeat(16)
+            val nextResponse = ResponseContinuId(
+                QueryContinuId(HttpClient(testUri)),
+                """{"data":{"ContinuId":${continuIdData("USER", nextPosition, Wallet(testSecret, "USER", nextPosition).address)}}}"""
+            )
+            every { spyClient.queryContinuId(any(), "USER") } returnsMany listOf(continuIdResponse, nextResponse)
 
             spyClient.requestAuthToken(secret = testSecret, cellSlug = "public", encrypt = false)
             val cachedQueryAfterAuth = spyClient.lastMoleculeQuery
@@ -343,14 +354,14 @@ class KnishIOClientTest {
 
             // One ContinuID query picks the login's signer, the second resolves this molecule's.
             verify(exactly = 2) { spyClient.queryContinuId(bundle, "USER") }
-            expectThat(molecule.sourceWallet.position).isEqualTo(continuIdPosition)
+            expectThat(molecule.sourceWallet.position).isEqualTo(nextPosition)
             expectThat(cachedQueryAfterAuth).isNull()
         } finally {
             unmockkConstructor(HttpClient::class)
         }
     }
 
-    private val pointerPosition = "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+    private var pointerPosition = Wallet.generatePosition()
 
     private class ProfileAuthTransport {
         val proposals = mutableListOf<Molecule>()
@@ -365,13 +376,14 @@ class KnishIOClientTest {
 
     /**
      * Runs one profile login against a stubbed transport: every ContinuId query answers
-     * [continuIdData] (a JSON object or `null`), and the n-th ProposeMolecule answers
+     * [continuIdData] (a JSON object or `null`), or [headAfterProposal] once a molecule was sent, and the n-th ProposeMolecule answers
      * accepted/rejected per [statuses]. Requests are recorded in [transport].
      */
     private fun profileLogin(
         continuIdData: String,
         statuses: List<String>,
         transport: ProfileAuthTransport,
+        headAfterProposal: String = continuIdData,
         login: (KnishIOClient) -> Unit = { it.requestAuthToken(secret = testSecret, cellSlug = "public", encrypt = false) }
     ): KnishIOClient {
         val authPayload = """{\"token\":\"auth-token\",\"time\":3600,\"key\":\"server-key\",\"pubkey\":\"server-key\",\"encrypt\":false,\"expiresAt\":2000000000}"""
@@ -380,14 +392,15 @@ class KnishIOClientTest {
             every { anyConstructed<HttpClient>().query(any()) } answers {
                 val request = firstArg<ContinuId>()
                 transport.continuIdQueries.add(request.variables)
-                """{"data":{"ContinuId":$continuIdData}}"""
+                """{"data":{"ContinuId":${if (transport.proposals.isEmpty()) continuIdData else headAfterProposal}}}"""
             }
             every { anyConstructed<HttpClient>().mutate(any()) } answers {
                 val request = firstArg<MoleculeMutation>()
+                val hash = request.variables.molecule.molecularHash
                 transport.proposals.add(request.variables.molecule)
                 when (statuses[transport.proposals.size - 1]) {
-                    "accepted" -> """{"data":{"ProposeMolecule":{"molecularHash":"auth-hash","status":"accepted","payload":"$authPayload"}}}"""
-                    else -> """{"data":{"ProposeMolecule":{"molecularHash":"auth-hash","status":"rejected","reason":"unproven signer","payload":null}}}"""
+                    "accepted" -> """{"data":{"ProposeMolecule":{"molecularHash":"$hash","status":"accepted","payload":"$authPayload"}}}"""
+                    else -> """{"data":{"ProposeMolecule":{"molecularHash":"$hash","status":"rejected","reason":"unproven signer","payload":null}}}"""
                 }
             }
             val client = KnishIOClient(listOf(testUri))
@@ -428,23 +441,30 @@ class KnishIOClientTest {
     }
 
     @Test
-    fun `signs from a fresh AUTH wallet when there is no usable ContinuID pointer`() {
+    fun `signs from a fresh AUTH wallet when the identity has no ContinuID pointer`() {
+        val transport = ProfileAuthTransport()
+        val client = profileLogin("null", listOf("accepted"), transport)
+
+        expectThat(transport.continuIdQueries.map { it.token }).containsExactly("USER")
+        expectThat(transport.proposals).hasSize(1)
+        expectThat(transport.proposals.single().atoms[0].token).isEqualTo("AUTH")
+        expectThat(client.getAuthToken()!!.getWallet()!!.token).isEqualTo("AUTH")
+    }
+
+    @Test
+    fun `refuses to log in from an unusable ContinuID pointer`() {
         val pointerAddress = Wallet(testSecret, "USER", pointerPosition).address
         val cases = mapOf(
-            "no pointer" to "null",
             "non-USER wallet" to continuIdData("AUTH", pointerPosition, Wallet(testSecret, "AUTH", pointerPosition).address),
             "empty position" to continuIdData("USER", "", pointerAddress),
             "different address" to continuIdData("USER", pointerPosition, Wallet("someone-else", "USER", pointerPosition).address)
         )
         cases.forEach { (case, data) ->
             val transport = ProfileAuthTransport()
-            val client = profileLogin(data, listOf("accepted"), transport)
+            expectThat(runCatching { profileLogin(data, listOf("accepted"), transport) }.exceptionOrNull()).describedAs(case).isA<InvalidResponseException>()
 
             expectThat(transport.continuIdQueries.map { it.token }).describedAs(case).containsExactly("USER")
-            expectThat(transport.proposals).describedAs(case).hasSize(1)
-            expectThat(transport.proposals.single().atoms[0].token).describedAs(case).isEqualTo("AUTH")
-            expectThat(transport.proposals.single().atoms[0].position).describedAs(case).isNotEqualTo(pointerPosition)
-            expectThat(client.getAuthToken()!!.getWallet()!!.token).describedAs(case).isEqualTo("AUTH")
+            expectThat(transport.proposals).describedAs(case).isEmpty()
         }
     }
 
@@ -461,19 +481,22 @@ class KnishIOClientTest {
 
         // The fallback's rejection raises UnauthenticatedException with the ledger's reason, with
         // no third authorization molecule.
+        pointerPosition = Wallet.generatePosition()
+        val otherData = continuIdData("USER", pointerPosition, Wallet(testSecret, "USER", pointerPosition).address)
         val rejectedTransport = ProfileAuthTransport()
-        expectThrows<UnauthenticatedException> { profileLogin(data, listOf("rejected", "rejected"), rejectedTransport) }
+        expectThrows<UnauthenticatedException> { profileLogin(otherData, listOf("rejected", "rejected"), rejectedTransport) }
             .get { message }.isEqualTo("Authorization attempt rejected by ledger. Reason: unproven signer")
         expectThat(rejectedTransport.proposals.map { it.atoms[0].token }).containsExactly("USER", "AUTH")
     }
 
     @Test
-    fun `a rejected login leaves no authorization in process, so client() logs in again`() {
-        val pointerWallet = Wallet(testSecret, "USER", pointerPosition)
-        val data = continuIdData("USER", pointerPosition, pointerWallet.address)
+    fun `a rejected pointer login leaves no authorization in process, so client() logs in again from the moved head`() {
+        val data = continuIdData("USER", pointerPosition, Wallet(testSecret, "USER", pointerPosition).address)
+        val nextPosition = Wallet.generatePosition()
+        val moved = continuIdData("USER", nextPosition, Wallet(testSecret, "USER", nextPosition).address)
         val transport = ProfileAuthTransport()
 
-        val client = profileLogin(data, listOf("rejected", "rejected", "accepted"), transport) {
+        val client = profileLogin(data, listOf("rejected", "rejected", "accepted"), transport, moved) {
             val failure = runCatching { it.requestAuthToken(secret = testSecret, cellSlug = "public", encrypt = false) }
             expectThat(failure.isFailure).isTrue()
             expectThat(it.authInProcess).isFalse()
@@ -484,7 +507,44 @@ class KnishIOClientTest {
         }
 
         expectThat(transport.proposals.map { it.atoms[0].token }).containsExactly("USER", "AUTH", "USER")
+        expectThat(transport.proposals[0].atoms[0].position).isEqualTo(pointerPosition)
+        expectThat(transport.proposals[2].atoms[0].position).isEqualTo(nextPosition)
         expectThat(client.getAuthToken()!!.getWallet()!!.token).isEqualTo("USER")
+        expectThat(client.authInProcess).isFalse()
+    }
+
+    @Test
+    fun `after a rejected pointer login with the head unmoved client() refuses to sign there again`() {
+        val data = continuIdData("USER", pointerPosition, Wallet(testSecret, "USER", pointerPosition).address)
+        val transport = ProfileAuthTransport()
+
+        profileLogin(data, listOf("rejected", "rejected"), transport) {
+            expectThrows<UnauthenticatedException> { it.requestAuthToken(secret = testSecret, cellSlug = "public", encrypt = false) }
+            expectThrows<UnknownOutcomeException> { it.client() }
+                .get { molecularHash }.isEqualTo(transport.proposals[0].molecularHash!!)
+            expectThat(it.authInProcess).isFalse()
+        }
+
+        expectThat(transport.proposals.map { it.atoms[0].token }).containsExactly("USER", "AUTH")
+    }
+
+    @Test
+    fun `a rejected first login leaves no authorization in process, so client() logs in again`() {
+        val transport = ProfileAuthTransport()
+
+        val client = profileLogin("null", listOf("rejected", "accepted"), transport) {
+            val failure = runCatching { it.requestAuthToken(secret = testSecret, cellSlug = "public", encrypt = false) }
+            expectThat(failure.isFailure).isTrue()
+            expectThat(it.authInProcess).isFalse()
+            expectThat(it.getAuthToken()).isNull()
+
+            // With no stored token for the endpoint, client() authorizes before returning.
+            it.client()
+        }
+
+        expectThat(transport.proposals.map { it.atoms[0].token }).containsExactly("AUTH", "AUTH")
+        expectThat(transport.proposals.map { it.atoms[0].position }.toSet()).hasSize(2)
+        expectThat(client.getAuthToken()!!.getWallet()!!.token).isEqualTo("AUTH")
         expectThat(client.authInProcess).isFalse()
     }
 
@@ -645,6 +705,7 @@ class KnishIOClientTest {
     @Test
     fun `a proposal reply becomes a molecule with and without createdAt`() {
         listOf(null, "1700000000000").forEach { createdAt ->
+            pointerPosition = Wallet.generatePosition()
             val ledger = Ledger(proposalCreatedAt = createdAt)
 
             val molecule = withLedger(ledger) { it.createMeta("T", "1", mutableListOf(MetaData("k", "v"))) }.molecule()

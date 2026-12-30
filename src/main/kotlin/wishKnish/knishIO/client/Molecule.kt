@@ -80,6 +80,12 @@ import kotlin.math.ceil
   @JvmField var molecularHash: String? = null
   @JvmField var atoms: MutableList<Atom> = mutableListOf()
   
+  /**
+   * Set by the client that made this molecule: it wraps the computation of the signature, reserves
+   * the signing position and refuses a second molecule there.
+   */
+  @Transient internal var signingGuard: ((Molecule, () -> String?) -> String?)? = null
+
   // Internal backing field for the cellSlugOrigin computed property — must NOT serialize
   // onto the wire (the validator's MoleculeInput rejects the unknown "_cellSlugOrigin"
   // field). It was silently omitted under encodeDefaults=false but leaks once defaults
@@ -308,7 +314,18 @@ import kotlin.math.ceil
       molecule: Molecule,
       sourceWallet: Wallet? = null
     ): Boolean {
-      return CheckMolecule.molecularHash(molecule) && CheckMolecule.ots(molecule) && CheckMolecule.index(molecule) && CheckMolecule.batchId(
+      return CheckMolecule.molecularHash(molecule) && CheckMolecule.ots(molecule) && verifyUnsigned(molecule, sourceWallet)
+    }
+
+    /**
+     * The checks of [verify] that need no signature. A client runs them before it signs, so that
+     * invalid input does not spend a one-time key.
+     */
+    internal fun verifyUnsigned(
+      molecule: Molecule,
+      sourceWallet: Wallet? = null
+    ): Boolean {
+      return CheckMolecule.index(molecule) && CheckMolecule.batchId(
         molecule
       ) && CheckMolecule.continuId(molecule) && CheckMolecule.isotopeM(molecule) && CheckMolecule.isotopeT(molecule) && CheckMolecule.isotopeC(
         molecule
@@ -1395,6 +1412,10 @@ import kotlin.math.ceil
   /**
    * Creates a one-time signature for a molecule and breaks it up across multiple atoms within that
    * molecule. The signature (2048 hex for v1, 8192 hex for v2) is then optionally base64-compressed.
+   *
+   * Signing a molecule made by a client (`KnishIOClient.createMolecule`) reserves the position there:
+   * changing it and signing again, or signing another one at that position, throws
+   * `UnknownOutcomeException`.
    */
   @JvmOverloads
   @Throws(AtomsMissingException::class, IllegalArgumentException::class, SignatureMalformedException::class)
@@ -1423,6 +1444,14 @@ import kotlin.math.ceil
       throw SignatureMalformedException()
     }
 
+    val guard = signingGuard ?: return writeSignature(secret, compressed)
+    return guard(this) { writeSignature(secret, compressed) }
+  }
+
+  private fun writeSignature(
+    secret: String,
+    compressed: Boolean
+  ): String? {
     // Determine signing atom
     val signingAtom = atoms.first()
 

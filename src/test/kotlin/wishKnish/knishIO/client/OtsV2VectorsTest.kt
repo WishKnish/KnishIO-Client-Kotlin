@@ -30,6 +30,7 @@ import org.junit.jupiter.api.DynamicTest
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestFactory
 import wishKnish.knishIO.client.data.MetaData
+import wishKnish.knishIO.client.exception.InvalidResponseException
 import wishKnish.knishIO.client.exception.SignatureMalformedException
 import wishKnish.knishIO.client.exception.SignatureMismatchException
 import wishKnish.knishIO.client.data.json.mutation.MoleculeMutation
@@ -181,7 +182,8 @@ class OtsV2VectorsTest {
   }
 
   private val clientSecret = "d".repeat(2048)
-  private val clientPosition = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
+  // Random per test: spent positions are remembered for the whole process.
+  private val clientPosition = Wallet.generatePosition()
   private val v1Address = Wallet(clientSecret, "USER", clientPosition).address!!
   private val v2Address = Wallet(clientSecret, "USER", clientPosition, otsVersion = 2).address!!
 
@@ -226,8 +228,9 @@ class OtsV2VectorsTest {
     try {
       every { anyConstructed<HttpClient>().query(any()) } returns """{"data":{"ContinuId":$continuIdData,"Balance":$balanceData}}"""
       every { anyConstructed<HttpClient>().mutate(any()) } answers {
-        proposals.add(firstArg<MoleculeMutation>().variables.molecule)
-        """{"data":{"ProposeMolecule":{"molecularHash":"hash","status":"accepted","payload":"$authPayload"}}}"""
+        val molecule = firstArg<MoleculeMutation>().variables.molecule
+        proposals.add(molecule)
+        """{"data":{"ProposeMolecule":{"molecularHash":"${molecule.molecularHash}","status":"accepted","payload":"$authPayload"}}}"""
       }
       return block(KnishIOClient(listOf(URI("http://localhost:8080/graphql")), otsVersion = otsVersion), proposals)
     } finally {
@@ -289,7 +292,7 @@ class OtsV2VectorsTest {
     val stranger = Wallet("someone-else", "USER", clientPosition).address!!
     withClient(1, continuIdData(stranger)) { client, _ ->
       client.setSecret(clientSecret)
-      val error = assertThrows(IllegalStateException::class.java) { client.sourceWallet() }
+      val error = assertThrows(InvalidResponseException::class.java) { client.sourceWallet() }
       assertEquals("KnishIO: wallet $stranger is not derived from this secret at position $clientPosition under OTS version 1 or 2.", error.message)
     }
   }
@@ -337,6 +340,13 @@ class OtsV2VectorsTest {
     assertEquals("KnishIO: unsupported OTS version 3; expected 1 or 2.", error.message)
   }
 
+  /** A session without a login, which would itself sign from the head the write is to sign from. */
+  private fun signIn(client: KnishIOClient, headAddress: String) {
+    client.setSecret(clientSecret)
+    val wallet = Wallet(clientSecret, "USER", clientPosition, otsVersion = if (headAddress == v1Address) 1 else 2)
+    client.authTokenObjects[client.uri()] = authToken(wallet)
+  }
+
   private fun continuIdHead(molecule: Molecule): Atom = molecule.atoms.first { it.isotope == 'I' }
 
   private fun addressAt(token: String, position: String, otsVersion: Int): String =
@@ -359,7 +369,7 @@ class OtsV2VectorsTest {
   @DisplayName("a v2 client signing from a v1 ContinuID head registers a v2 head")
   fun v2ClientMoleculeMovesV1HeadToV2() {
     withClient(2, continuIdData(v1Address)) { client, proposals ->
-      client.setSecret(clientSecret)
+      signIn(client, v1Address)
       client.createMeta("ots", "migrate", mutableListOf(MetaData("k", "v")))
       val molecule = proposals.last()
       assertEquals(v1Address, molecule.atoms[0].walletAddress)
@@ -372,7 +382,7 @@ class OtsV2VectorsTest {
   @DisplayName("a v1 client signing from a v2 ContinuID head keeps a v2 head")
   fun v1ClientKeepsV2Head() {
     withClient(1, continuIdData(v2Address)) { client, proposals ->
-      client.setSecret(clientSecret)
+      signIn(client, v2Address)
       client.createMeta("ots", "keep", mutableListOf(MetaData("k", "v")))
       val molecule = proposals.last()
       assertEquals(v2Address, molecule.atoms[0].walletAddress)

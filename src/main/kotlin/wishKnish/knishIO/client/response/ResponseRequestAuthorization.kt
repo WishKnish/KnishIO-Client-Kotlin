@@ -34,7 +34,7 @@ class ResponseRequestAuthorization(
   }
 
   override fun success(): Boolean {
-    return payload() != null
+    return super.success() && payload() != null
   }
 
   override fun token(): String {

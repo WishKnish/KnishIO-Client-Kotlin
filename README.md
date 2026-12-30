@@ -102,6 +102,8 @@ This document will explain both ways.
    println("Authenticated: ${authToken.getToken()}, expired: ${authToken.isExpired()}")
    ```
 
+   `cellSlug` selects the cell of the login and of every later write; omit it to keep the current one.
+
    (**Note:** The `secret` parameter can be a salted combination of username + password, a biometric hash, an existing user identifier from an external authentication process, for example. Called with no secret, `requestAuthToken()` uses the secret held in the client's `SecretStorageProvider`, if one is set.)
 
 4. Begin using `client` to trigger commands described below...
@@ -288,6 +290,65 @@ This document will explain both ways.
   `replenishToken`, `fuseToken`, `depositBufferToken`, `withdrawBufferToken`, `queryBalance`,
   `queryShadowWallets`, `queryMetaInstance`, `queryActiveSession`.
 
+### When the reply to a write is lost
+
+A write or a login throws `UnknownOutcomeException` when the signed molecule may have reached the
+node but its verdict did not come back. The ledger may have accepted it, so do not send the write
+again as a new one. Ask for its outcome instead:
+
+```kotlin
+try {
+    client.createMeta(metaType = "Pokemon", metaId = "Charizard", meta = metadata)
+} catch (e: UnknownOutcomeException) {
+    protectedStore.save(e.handle.toJson()) // holds a secret: never log it
+
+    when (client.resolveOutcome(e.handle).status) {
+        ProposalStatus.ACCEPTED -> println("Written: ${e.molecularHash}")
+        ProposalStatus.REJECTED -> println("Rejected; correct it and write again")
+        ProposalStatus.PENDING -> println("Not decided yet; ask again later")
+        ProposalStatus.UNKNOWN -> client.resubmit(e.handle) // the identical signed molecule
+    }
+}
+```
+
+`resolveOutcome` works without a session, so a lost login is resolved the same way before logging in again.
+
+Every signature uses a one-time key, so within one process no client signs a second molecule at a
+position where one was already signed for that identity. This also holds when the molecule never left (`UnsentMoleculeException`, for
+example when the node is down) and when the node refuses it with an HTTP status such as 429 or 401
+(`HttpStatusException`). The way on is to send the identical molecule again:
+
+```kotlin
+try {
+    client.createMeta(metaType = "Pokemon", metaId = "Charizard", meta = metadata)
+} catch (e: UnsentMoleculeException) {
+    protectedStore.save(e.handle.toJson()) // holds a secret: never log it
+    // Later, when the node is reachable again:
+    client.resubmit(e.handle)
+} catch (e: HttpStatusException) {
+    val refused = e.handle ?: throw e // null when no signed molecule was refused
+    protectedStore.save(refused.toJson())
+    // Later, for example after a rate limit has passed. Logs in first if the session ended.
+    client.resubmit(refused)
+}
+```
+
+Until then, other writes throw `UnknownOutcomeException` with that same handle.
+
+After a write the ledger rejected (`response.success()` is false) correct it and write again: a
+rejection normally moves the identity's ContinuID head, and the new write signs there. When the head did
+not move, the new write is refused. If the reason was temporary (a validator that is catching up, a
+storage stop, an inactive cell), call `client.resubmit(response.handle!!)`; otherwise this process cannot
+use that position again.
+
+**Scope.** The record of used positions is shared by all clients of a process and kept in memory only.
+It does not cover other processes that use the same secret, or what this process signed before a
+restart. Let one process write for an identity, store the handles as shown above, and after a restart
+pass each open handle to `resolveOutcome` or `resubmit` before writing.
+
+The client knows of a molecule you sign yourself, outside `client.createMolecule()`, only once you
+submit it through the client. Until then, do not let both sign at the same position.
+
 ### Not implemented
 
 These parts of the JS reference SDK have no Kotlin equivalent yet:
@@ -304,7 +365,8 @@ These parts of the JS reference SDK have no Kotlin equivalent yet:
 - Classes `AtomMeta`, `Meta`, `PolicyMeta`, `Rule`/`Condition`/`Callback` (rule and policy JSON is
   built by `libraries/RuleMeta`), `Dot`, `Decimal`; exceptions `AuthorizationRejectedException`,
   `WalletCredentialException`, `DecryptionKeyException`.
-- An expired `AuthToken` is not renewed automatically; call `requestAuthToken` again.
+- An expired `AuthToken` is not renewed automatically; call `requestAuthToken` again. Only when a
+  write is refused with HTTP 401 does the client drop its session and log in for the next operation.
 
 ## Advanced Usage: Working with Molecules
 

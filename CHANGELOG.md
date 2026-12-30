@@ -24,6 +24,64 @@ not substantiate a detail, the entry says so instead of guessing.
   `HttpClient.setAuthData` throws `CodeException` for a key that is empty, not strict base64 or of
   another fingerprint, before anything is stored, and `KnishIOClient.setAuthToken` keeps no refused
   token. Without it, any key is accepted as before.
+- A lost reply to a write is reported as what it is. When a signed molecule was sent and the reply
+  is dropped, timed out, unreadable, an HTTP 408 or 5xx, or does not state this molecule's verdict,
+  every ledger operation and login throws `UnknownOutcomeException` with the local `molecularHash`
+  and a `RecoveryHandle` (`toJson()` / `fromJson()` keep it across restarts; it holds a secret, so
+  store it protected). `KnishIOClient.resolveOutcome(handle)` asks the validator and returns a
+  `ProposalOutcome` (`ACCEPTED`, `REJECTED`, `PENDING` or `UNKNOWN`), also without a session;
+  `KnishIOClient.resubmit(handle)` sends the identical molecule once more. `resolveOutcome` never
+  signs or logs in. `resubmit` of a write without a live session first logs in from a new `AUTH`
+  wallet and drops that session afterwards; if the login fails, the write is not sent. While the
+  outcome of a login is unknown, no operation logs in by itself. Recovery without a session needs a
+  validator that has `RecoverMolecule`; older ones answer by hash when they have `moleculeStatus`, otherwise `UNKNOWN`.
+- `HttpStatusException`: a write or login the validator refused with HTTP 400, 401, 403, 404, 413 or
+  429, or a guest login or `queryContinuId` answered with a status other than 2xx. For a refused
+  write or login, `handle` is its `RecoveryHandle`: call `resubmit(handle)` to send the identical
+  molecule again. After a 401 the client also drops the ended session, so the next call logs in.
+- One signature per position, within one process. Once a client has signed a molecule, no client of
+  the same process signs another one for that identity at its position, whatever happened next:
+  accepted, rejected, refused with an HTTP status, unknown, or not sent. This holds across threads,
+  clients, validators, cells and logouts, and for molecules the caller built and the SDK signs. The
+  second operation throws `UnknownOutcomeException` with the earlier molecule's handle, or
+  `InvalidResponseException` when that molecule was decided and a validator reports an old position.
+  After a rejection the next write reads the ContinuID head and signs there if it moved. Not covered:
+  other processes, the time before a restart (hand the stored handle back), and molecules signed
+  outside a client until they are submitted.
+- `ResponseProposeMolecule.handle`: the rejected molecule. If the reason was temporary (a validator
+  that is catching up, a storage stop, an inactive cell), `resubmit(handle)` sends it again.
+- `UnsentMoleculeException`: a signed write or login could not be sent (connection refused, DNS, TLS,
+  encryption). It is an `ExecutionException` with the same cause as before, plus the `handle` for
+  `resubmit`. Every other SDK exception has `handle` too: null, or the molecule already signed.
+- Invalid input to an operation (amounts, metas, policies, the wrong signing token) is refused before
+  signing, with the same exceptions as before, so it does not use up a position.
+
+### Changed
+
+- Mutations are sent once: no repeat after a connection failure, a 408 or a 503 with
+  `Retry-After: 0`, and no redirect is followed. Queries still recover from a stale connection.
+- `ResponseRequestAuthorization.success()` requires the ledger's `accepted` status as well as a
+  token. A login the ledger accepted without returning a token throws `InvalidResponseException`
+  and is no longer followed by a second login.
+
+### Fixed
+
+- With several validators, a session token is sent only to the validator that issued it. The previous
+  validator's token went along with the head read and the login at the next one, and `setAuthToken`
+  could install a token at a randomly picked validator.
+- After a proposal the caller built, or a change of identity, the next write reads the ContinuID head
+  again. It could sign from the remainder of an earlier molecule.
+- Nothing is signed after a failed ContinuID head read. An error reply, a non-2xx status, a missing
+  field or a malformed head was taken for "no head", so the client signed from a fresh position (or
+  logged in from an `AUTH` wallet). Every write, and login, now throws `InvalidResponseException`
+  before signing; only the validator's explicit null means a new identity. A head that this secret
+  does not derive throws the same exception (`sourceWallet()` threw `IllegalStateException`, login
+  fell back to an `AUTH` wallet).
+- `requestAuthToken` and `authorize` apply `cellSlug` to a login with a secret and to the writes
+  after it; before, only guest logins did. Omitting it keeps the current cell, also for guests.
+  Changing the cell drops the sessions of the previous one, even when the login then fails.
+- Guest logins send their cell, public key and `encrypt` flag, and read the token from the reply.
+  The variables were left out of the request, and the reply's token was not found.
 
 ## [1.8.0] — 2026-12-07
 

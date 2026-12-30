@@ -12,6 +12,7 @@ class QueryDataSerializer : KSerializer<QueryData> {
   override val descriptor: SerialDescriptor = buildClassSerialDescriptor("QueryData") {
     element<String>("query")
     element<String>("variables")
+    element<JsonObject>("extensions", isOptional = true)
   }
 
   override fun deserialize(decoder: Decoder): QueryData {
@@ -33,7 +34,7 @@ class QueryDataSerializer : KSerializer<QueryData> {
       }
     }
 
-    val queryData = QueryData(query, variables?.toString())
+    val queryData = QueryData(query, variables?.toString(), details["extensions"] as? JsonObject)
 
     queryData.molecule = molecule
 
@@ -52,6 +53,7 @@ class QueryDataSerializer : KSerializer<QueryData> {
     val obj = buildJsonObject {
       put("query", value.query)
       value.variables?.let { put("variables", jsonOutput.json.parseToJsonElement(it)) }
+      value.extensions?.let { put("extensions", it) }
     }
     jsonOutput.encodeJsonElement(obj)
   }

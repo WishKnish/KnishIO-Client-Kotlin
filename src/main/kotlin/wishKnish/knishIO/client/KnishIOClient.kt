@@ -51,9 +51,13 @@ package wishKnish.knishIO.client
 
 import kotlinx.serialization.encodeToString
 import wishKnish.knishIO.client.data.MetaData
+import wishKnish.knishIO.client.data.ProposalOutcome
+import wishKnish.knishIO.client.data.RecoveryHandle
 import wishKnish.knishIO.client.data.graphql.types.*
 import wishKnish.knishIO.client.data.json.variables.*
+import wishKnish.knishIO.client.httpClient.Endpoint
 import wishKnish.knishIO.client.httpClient.HttpClient
+import wishKnish.knishIO.client.httpClient.SpentPositions
 import wishKnish.knishIO.client.libraries.Crypto
 import wishKnish.knishIO.client.mutation.*
 import wishKnish.knishIO.client.query.*
@@ -115,6 +119,8 @@ class KnishIOClient @JvmOverloads constructor(
   @JvmField var lastMoleculeQuery: Mutation? = null
 
   companion object {
+    private const val UNAUTHORIZED = 401
+
     private val jsonFormat: Json
       get() = Json {
         encodeDefaults = true
@@ -189,6 +195,7 @@ class KnishIOClient @JvmOverloads constructor(
     bundle = ""
     secretStorage = null
     remainderWallet = null
+    client.acceptedHead = null
   }
 
   /**
@@ -206,7 +213,9 @@ class KnishIOClient @JvmOverloads constructor(
   }
 
   /**
-   * Returns the HTTP client class session
+   * Returns the HTTP client class session, signing in first when the picked validator has none.
+   *
+   * @throws UnknownOutcomeException when it would sign in while an earlier login is unresolved.
    */
   fun client(): HttpClient {
     if (! authInProcess) {
@@ -217,9 +226,14 @@ class KnishIOClient @JvmOverloads constructor(
       val authDataObj = authTokenObjects[randomUri.toASCIIString()]
 
       // Not authorized - try to do it
-      authDataObj?.let {
-        client.setAuthData(it.getAuthData())
-      } ?: authorize(getSecret(), cellSlug(), client.encrypt)
+      if (authDataObj != null) {
+        client.setAuthData(authDataObj.getAuthData())
+      } else {
+        client.clearAuthData()
+        val loginSecret = getSecret()
+        SpentPositions.requireNoLogin(bundle())
+        authorize(loginSecret, cellSlug(), client.encrypt)
+      }
     }
 
     return client
@@ -325,7 +339,8 @@ class KnishIOClient @JvmOverloads constructor(
   }
 
   /**
-   * Requests an authorization token from the node endpoint
+   * Requests an authorization token from the node endpoint, for [cellSlug] or, when it is omitted,
+   * for the current cell. See [authorize].
    */
   @JvmOverloads
   fun requestAuthToken(
@@ -335,9 +350,8 @@ class KnishIOClient @JvmOverloads constructor(
     encrypt: Boolean = false
   ): AuthToken {
     val _secret = secret ?: seed?.let { Crypto.generateSecret(it) } ?: retrieveSecret()
-    val slug = cellSlug ?: cellSlug()
 
-    return authorize(_secret, slug, encrypt)
+    return authorize(_secret, cellSlug, encrypt)
   }
 
   fun setAuthToken(authToken: AuthToken) {
@@ -345,7 +359,7 @@ class KnishIOClient @JvmOverloads constructor(
     val previous = authTokenObjects[uriKey]
     authTokenObjects[uriKey] = authToken
     try {
-      client().setAuthData(authToken.getAuthData())
+      client.setAuthData(authToken.getAuthData())
     } catch (e: CodeException) {
       // A token whose validator key the pin refused is not kept for later requests.
       authTokenObjects[uriKey] = previous
@@ -362,12 +376,10 @@ class KnishIOClient @JvmOverloads constructor(
     this.cellSlug = cellSlug
   }
 
-  private fun getGuestAuthToken(cellSlug: String?, encrypt: Boolean = false): AuthToken {
-    setCellSlug(cellSlug)
-
+  private fun getGuestAuthToken(encrypt: Boolean = false): AuthToken {
     val wallet = Wallet(Crypto.generateSecret(), "AUTH", mlkemParameterSet = mlkemParameterSet, otsVersion = otsVersion)
     val query = createQuery(MutationRequestAuthorizationGuest::class) as MutationRequestAuthorizationGuest
-    val response = query.execute(AccessTokenMutationVariable(this.cellSlug, wallet.pubkey, encrypt)) as ResponseRequestAuthorizationGuest
+    val response = query.execute(AccessTokenMutationVariable(cellSlug, wallet.pubkey, encrypt)) as ResponseRequestAuthorizationGuest
 
     val payload = response.payload()?.takeIf { response.success() }
       ?: throw UnauthenticatedException("Authorization attempt rejected by ledger. Reason: ${response.reason()}")
@@ -384,7 +396,7 @@ class KnishIOClient @JvmOverloads constructor(
 
     // A returning identity signs from its ContinuID pointer with the USER wallet registered there,
     // so validator 0.5.0+ marks the token proven (unproven tokens are guests on permissioned and
-    // private cells). No usable pointer → genesis/first login from a fresh AUTH wallet.
+    // private cells). No pointer → genesis/first login from a fresh AUTH wallet.
     val pointerWallet = continuIdAuthWallet(secret)
     if (pointerWallet != null) {
       val response = proposeAuthorization(secret, pointerWallet, encrypt)
@@ -392,7 +404,12 @@ class KnishIOClient @JvmOverloads constructor(
         log("KnishIOClient::getProfileAuthToken() - token pointer-signed from ContinuID position ${pointerWallet.position}")
         return AuthToken.create(response.payload()!!, response.wallet(), encrypt)
       }
-      // One fallback only: testnet allows 3 auths/min/IP, so a login sends at most two molecules.
+      if (response.status() != "rejected") {
+        throw InvalidResponseException("The ledger accepted the login molecule but returned no session token")
+      }
+      // One fallback only, and only after a definitive rejection (a lost reply raises
+      // UnknownOutcomeException above): testnet allows 3 auths/min/IP, so a login sends at most
+      // two molecules.
       System.err.println("KnishIOClient::getProfileAuthToken() - WARNING: pointer-signed authorization rejected (${response.reason()}); falling back to an AUTH wallet")
     }
 
@@ -400,34 +417,17 @@ class KnishIOClient @JvmOverloads constructor(
     log("KnishIOClient::getProfileAuthToken() - token signed from a fresh AUTH wallet (${if (pointerWallet == null) "no ContinuID pointer" else "pointer fallback"})")
 
     val payload = response.payload()?.takeIf { response.success() }
-      ?: throw UnauthenticatedException("Authorization attempt rejected by ledger. Reason: ${response.reason()}")
+      ?: throw rejectedLogin(response)
 
     return AuthToken.create(payload, response.wallet(), encrypt)
   }
 
   /**
    * The USER wallet registered at the bundle's ContinuID pointer, derived from [secret] at the OTS
-   * version its ledger address was derived at, or null when there is no USER pointer or neither
-   * version derives the address the ledger reports.
+   * version its ledger address was derived at, or null when the identity has no pointer yet.
    */
-  private fun continuIdAuthWallet(secret: String): Wallet? {
-    val response = queryContinuId(bundle(), "USER")
-    if (!response.success()) {
-      throw InvalidResponseException("KnishIOClient::getProfileAuthToken() - ContinuId query failed: ${response.status()}")
-    }
-    val pointer = response.payload()?.takeIf { it.token == "USER" } ?: return null
-    val position = pointer.position?.takeIf { it.isNotEmpty() } ?: return null
-    val pointerOtsVersion = if (pointer.address.isNullOrEmpty()) {
-      otsVersion
-    } else {
-      Wallet.detectOtsVersion(secret, "USER", position, pointer.address, otsVersion)
-    }
-    if (pointerOtsVersion == null) {
-      log("KnishIOClient::getProfileAuthToken() - ContinuID wallet ${pointer.address} is not derived from this secret at position $position; signing from an AUTH wallet...")
-      return null
-    }
-    val wallet = Wallet(secret, "USER", position, mlkemParameterSet = mlkemParameterSet, otsVersion = pointerOtsVersion)
-    return wallet.takeIf { it.position == position }
+  private fun continuIdAuthWallet(secret: String): Wallet? = continuIdHead { secret }?.let {
+    Wallet(secret, "USER", it.position, mlkemParameterSet = mlkemParameterSet, otsVersion = it.otsVersion)
   }
 
   /**
@@ -447,11 +447,16 @@ class KnishIOClient @JvmOverloads constructor(
     return wallet
   }
 
+  private fun rejectedLogin(response: ResponseRequestAuthorization) =
+    UnauthenticatedException("Authorization attempt rejected by ledger. Reason: ${response.reason()}").apply { attached = response.handle }
+
   private fun proposeAuthorization(secret: String, wallet: Wallet, encrypt: Boolean): ResponseRequestAuthorization {
     // The source wallet (AUTH, or the USER wallet at the ContinuID pointer) signs the U-atom;
     // createMolecule's default USER remainder registers the next ContinuID position.
     val molecule = createMolecule(secret, wallet)
     val query = createMoleculeMutation(MutationRequestAuthorization::class, molecule) as MutationRequestAuthorization
+    // Its USER remainder is not a head to sign from, whatever becomes of the login.
+    lastMoleculeQuery = null
 
     // PQ-transport (cycle 162): convey the source wallet's ML-KEM public key as a SIGNED
     // `walletPubkey` meta on the U-atom (initAuthorization → finalMetas → sign), so the
@@ -463,10 +468,7 @@ class KnishIOClient @JvmOverloads constructor(
     }
     query.fillMolecule(authMeta)
 
-    val response = query.execute(MoleculeMutationVariable(query.molecule() !!)) as ResponseRequestAuthorization
-    lastMoleculeQuery = null
-
-    return response
+    return query.execute(MoleculeMutationVariable(query.molecule() !!)) as ResponseRequestAuthorization
   }
 
   private fun log(message: String) {
@@ -475,6 +477,21 @@ class KnishIOClient @JvmOverloads constructor(
     }
   }
 
+  /**
+   * Logs in: with [secret], or as a guest when it is null. [cellSlug] becomes the client's cell for
+   * the login and every later molecule; omit it to keep the current one. Changing the cell drops
+   * the sessions of the previous cell, also when the login then fails.
+   *
+   * @throws UnauthenticatedException when the ledger rejects the login.
+   * @throws InvalidResponseException when the identity's ContinuID head cannot be read; nothing is
+   *   signed or sent then.
+   * @throws UnknownOutcomeException when the reply to the login molecule is lost: resolve its handle
+   *   with [resolveOutcome] before logging in again. Also when another molecule was already signed at
+   *   the ContinuID head; nothing is signed then.
+   * @throws HttpStatusException when the validator refused the login before executing it. When the
+   *   login was signed from the ContinuID head, [resubmit] its handle, then log in again.
+   * @throws UnsentMoleculeException when the login could not be sent; the same applies.
+   */
   @JvmOverloads
   fun authorize(
     secret: String? = null,
@@ -484,8 +501,15 @@ class KnishIOClient @JvmOverloads constructor(
     authInProcess = true
 
     try {
+      if (cellSlug != null && cellSlug != this.cellSlug) {
+        this.cellSlug = cellSlug
+        authTokenObjects.keys.forEach { authTokenObjects[it] = null }
+        authToken = null
+        client.clearAuthData()
+      }
+
       val authToken = when (secret) {
-        null -> getGuestAuthToken(cellSlug, encrypt)
+        null -> getGuestAuthToken(encrypt)
         else -> getProfileAuthToken(secret, encrypt)
       }
 
@@ -509,9 +533,17 @@ class KnishIOClient @JvmOverloads constructor(
 
     // If you don't supply the molecule, we'll generate one for you
     val newOrExistingMolecule = molecule ?: createMolecule()
+    SpentPositions.requireFree(
+      newOrExistingMolecule.bundle ?: newOrExistingMolecule.sourceWallet.bundle,
+      newOrExistingMolecule.sourceWallet.position,
+      newOrExistingMolecule.molecularHash
+    )
 
+    // Stay on the validator the molecule was prepared with when it has a session: picking another
+    // could log in there, which signs from the very head this molecule is about to sign from.
+    val httpClient = if (authTokenObjects[uri()] != null) client else client()
     val mutation =
-      mutationClass.primaryConstructor?.call(client(), newOrExistingMolecule) ?: throw CodeException("invalid Mutation")
+      mutationClass.primaryConstructor?.call(httpClient, newOrExistingMolecule) ?: throw CodeException("invalid Mutation")
 
     if (mutation !is MutationProposeMolecule) {
       throw CodeException("${mutationClass.simpleName}::createMoleculeMutation() - This method only accepts MutationProposeMolecule!")
@@ -523,7 +555,8 @@ class KnishIOClient @JvmOverloads constructor(
   }
 
   /**
-   * Instantiates a new Molecule and prepares this client session to operate on it
+   * Instantiates a new Molecule and prepares this client session to operate on it. Signing it
+   * reserves its position: no client of this process then signs another molecule there.
    */
   @JvmOverloads
   fun createMolecule(
@@ -532,13 +565,13 @@ class KnishIOClient @JvmOverloads constructor(
     remainderWallet: Wallet? = null
   ): Molecule {
     val currentSecret = secret ?: (if (this.secret.isNotEmpty()) this.secret else retrieveSecret()) ?: getSecret()
+    val currentBundle = Crypto.generateBundleHash(currentSecret)
     var signingWallet = sourceWallet
 
-    // Sets the source wallet as the last remainder wallet (to maintain ContinuID). Only a USER
-    // remainder continues the chain (JS createMolecule): after a transfer, fusion or buffer
-    // operation the remainder is a token wallet, and signing a C/M molecule with it is rejected.
-    if (sourceWallet == null && remainderWallet()?.token == "USER" && lastMoleculeQuery != null && lastMoleculeQuery !!.response != null && lastMoleculeQuery !!.response !!.success()) {
-      signingWallet = remainderWallet()
+    // Continue the ContinuID chain from this client's last accepted molecule without a head read
+    // (see submit()), if that molecule was this identity's.
+    if (signingWallet == null) {
+      signingWallet = client.acceptedHead?.takeIf { it.bundle == currentBundle }
     }
 
     // Unable to use last remainder wallet; Figure out what wallet to use:
@@ -546,30 +579,69 @@ class KnishIOClient @JvmOverloads constructor(
       signingWallet = sourceWallet()
     }
 
+    SpentPositions.requireFree(currentBundle, signingWallet.position)
+
     // Set the remainder wallet for the next transaction: a USER wallet (JS createMolecule), never
     // below the client's OTS version, so a client set to v2 moves the identity's ContinuID head to v2
-    this.remainderWallet = remainderWallet ?: Wallet.create(
+    val nextWallet = remainderWallet ?: Wallet.create(
       currentSecret, "USER", signingWallet.batchId, signingWallet.characters,
       mlkemParameterSet = mlkemParameterSet, otsVersion = maxOf(signingWallet.otsVersion, otsVersion)
     )
 
+    this.remainderWallet = nextWallet
+
     val molecule = Molecule(
-      currentSecret, signingWallet, remainderWallet(), cellSlug, mlkemParameterSet = mlkemParameterSet,
+      currentSecret, signingWallet, nextWallet, cellSlug, mlkemParameterSet = mlkemParameterSet,
       minOtsVersion = otsVersion
     )
     if (hasBundle()) {
       molecule.bundle = bundle()
     }
-    return molecule
+    return client.guardSigning(molecule, check = false)
   }
 
   /**
-   * Retrieves this session's wallet used for signing the next Molecule
+   * The identity's USER ContinuID head as the ledger reports it, at the OTS version its address was
+   * derived at, or null when the ledger states that the identity has none. Every signing path goes
+   * through here: a head that cannot be read, or is not this identity's, is an error and never a
+   * reason to sign from a fresh position.
    */
+  private fun continuIdHead(secret: () -> String): Wallet? {
+    val bundleHash = bundle()
+    val response = try {
+      queryContinuId(bundleHash, "USER")
+    } catch (e: UnsentMoleculeException) {
+      // Not the head read: the login before it could not be sent.
+      throw e
+    } catch (e: HttpStatusException) {
+      if (e.handle != null) {
+        // Not the head read: the login before it was refused.
+        throw e
+      }
+      throw InvalidResponseException("The ContinuID head could not be read: ${e.message}", e)
+    } catch (e: BaseException) {
+      throw e
+    } catch (e: InterruptedException) {
+      throw e
+    } catch (e: Exception) {
+      throw InvalidResponseException("The ContinuID head could not be read", e)
+    }
+    val head = response.userHead(bundleHash) ?: return null
+    head.otsVersion = Wallet.detectOtsVersion(secret(), "USER", head.position !!, head.address !!, otsVersion)
+      ?: throw InvalidResponseException("KnishIO: wallet ${head.address} is not derived from this secret at position ${head.position} under OTS version 1 or 2.")
+    return head
+  }
+
+  /**
+   * Retrieves this session's wallet used for signing the next Molecule: the identity's ContinuID
+   * head, or a wallet at a fresh position when the ledger states that it has none.
+   *
+   * @throws InvalidResponseException when the head cannot be read or is not this identity's.
+   */
+  @Throws(InvalidResponseException::class)
   fun sourceWallet(): Wallet {
-    // Resolve the bundle's live USER ContinuID head (mirror C++/Python). Null -> genesis fallback
-    // (Wallet(getSecret()) is a USER wallet by default).
-    queryContinuId(bundle(), "USER").payload()?.let { return bindOwnWalletOtsVersion(it) }
+    continuIdHead(::getSecret)?.let { return it }
+    // Genesis: Wallet(secret) is a USER wallet at a random position.
     if (hasSecret()) {
       val sec = if (secret.isNotEmpty()) secret else retrieveSecret()
       if (!sec.isNullOrEmpty()) {
@@ -1155,10 +1227,12 @@ class KnishIOClient @JvmOverloads constructor(
     // Burn tokens
     val molecule = createMolecule(null, signingWallet, remainderWallet)
 
+    val query = createMoleculeMutation(MutationProposeMolecule::class, molecule)
+
     molecule.burnToken(burnAmount)
     molecule.sign()
 
-    return submit(MutationProposeMolecule(client(), molecule))
+    return submit(query)
   }
 
   /**
@@ -1331,13 +1405,141 @@ class KnishIOClient @JvmOverloads constructor(
    * Sends a molecule this client built, after the SDK's own check of the signed molecule
    * ([Molecule.verify], contract 9.7). A molecule that fails it throws the check's exception and
    * is never sent: the validator would reject it after consuming the signing key (for example a
-   * USER-signed molecule without its ContinuID atom). A caller-built molecule sent through
-   * [MutationProposeMolecule.execute] directly is not checked.
+   * USER-signed molecule without its ContinuID atom). Whatever needs no signature was checked before
+   * signing; here the position stays reserved, and the exception carries the handle. A caller-built molecule sent through
+   * [MutationProposeMolecule.execute] directly is not checked. After a 401 the session is dropped.
    */
   private fun submit(query: MutationProposeMolecule): ResponseProposeMolecule {
     val molecule = query.molecule() ?: throw CodeException("KnishIOClient::submit() - the mutation holds no molecule")
-    Molecule.verify(molecule, molecule.sourceWallet)
-    return query.execute(MoleculeMutationVariable(molecule)) as ResponseProposeMolecule
+    try {
+      Molecule.verify(molecule, molecule.sourceWallet)
+    } catch (e: BaseException) {
+      e.attached = SpentPositions.handleOf(molecule.bundle, molecule.molecularHash)
+      throw e
+    }
+    val response = droppingEndedSession(uri()) {
+      query.execute(MoleculeMutationVariable(molecule)) as ResponseProposeMolecule
+    }
+    // Only a USER remainder this molecule registered (its I atom) is the next head: after a transfer,
+    // fusion or buffer operation the remainder is a token wallet, which cannot sign a C or M molecule.
+    client.acceptedHead = remainderWallet?.takeIf { wallet ->
+      response.success() && wallet.token == "USER" &&
+        molecule.atoms.any { it.isotope == 'I' && it.position == wallet.position && it.walletAddress == wallet.address }
+    }
+    return response
+  }
+
+  /** The validator at [uri] with the session this client holds there, if any. */
+  private fun endpointOf(uri: String): Endpoint {
+    val session = authTokenObjects[uri]?.getAuthData()
+    return Endpoint(URI.create(uri), session?.token.orEmpty(), session?.wallet, session?.pubkey, client.encrypt)
+  }
+
+  /**
+   * Asks the validator a proposal was sent to what became of it, after an [UnknownOutcomeException].
+   * A molecule it refused ([HttpStatusException]) was not executed: [resubmit] that one.
+   *
+   * The recovery secret of [handle] authorizes the question, so it works without a session and after
+   * one expired, and it also asks the validator to finish a molecule it stored but has not decided.
+   * A validator without that operation is asked by molecular hash when this client has a session
+   * there. This never logs in, signs or submits. The secret is sent only over https, to this
+   * machine, or inside the CipherHash envelope.
+   *
+   * `ACCEPTED` and `REJECTED` are final, and the next write signs at the head the ledger then
+   * reports; its own position is not signed again. After `PENDING` or `UNKNOWN` ask again, or [resubmit] the identical molecule. For a
+   * lost login: once `ACCEPTED`, log in again; while `PENDING`, wait.
+   */
+  fun resolveOutcome(handle: RecoveryHandle): ProposalOutcome =
+    client.resolve(handle, endpointOf(handle.uri), authTokenObjects[handle.uri] != null)
+
+  /**
+   * Sends the molecule of [handle] once more: the same signed bytes, so no position is used twice,
+   * to the same validator.
+   *
+   * It uses the session this client holds there. Without a live one, a write is preceded by a login
+   * from a new `AUTH` wallet (never from the ContinuID head, whose key the lost molecule used), and
+   * that session is dropped afterwards. When this login fails, the molecule is not sent. A login
+   * molecule is sent without a session. The position stays reserved for this molecule.
+   *
+   * @throws UnauthenticatedException when the write needs a login and this client does not hold the
+   *   identity's secret, or the ledger rejects the login.
+   * @throws UnknownOutcomeException when this attempt does not state the verdict either, for
+   *   example because the validator already holds the molecule; use [resolveOutcome] then. When the
+   *   login before it is lost, the exception carries that login's handle.
+   * @throws HttpStatusException when the validator refused the request before executing it; its handle
+   *   is that of the login when the login was refused. After a 401 the client drops the session the validator no longer knows, so calling again signs in.
+   */
+  @Throws(UnknownOutcomeException::class, HttpStatusException::class)
+  fun resubmit(handle: RecoveryHandle): ResponseProposeMolecule {
+    SpentPositions.requireFree(handle.bundle, handle.signingPosition, handle.molecularHash)
+    SpentPositions.adopt(handle)
+
+    val endpoint = endpointOf(handle.uri)
+    val session = when {
+      handle.isLogin -> endpoint.anonymous()
+      authTokenObjects[handle.uri]?.isExpired() == false -> endpoint
+      else -> signInToResubmit(handle)
+    }
+    return droppingEndedSession(handle.uri) {
+      MutationProposeMolecule(client, Molecule.jsonToObject(handle.molecule.toString())).resubmit(handle, session)
+    }
+  }
+
+  /** Runs [send]; when the validator at [uri] answers that it does not know the session, forgets it. */
+  private fun droppingEndedSession(
+    uri: String,
+    send: () -> ResponseProposeMolecule
+  ): ResponseProposeMolecule = try {
+    send()
+  } catch (e: HttpStatusException) {
+    if (e.status == UNAUTHORIZED) {
+      dropSession(uri)
+    }
+    throw e
+  }
+
+  /** Forgets the session at [uri], so the next request there signs in. */
+  private fun dropSession(uri: String) {
+    val dropped = authTokenObjects[uri] ?: return
+    authTokenObjects[uri] = null
+    if (authToken === dropped) {
+      authToken = null
+    }
+  }
+
+  /**
+   * A session for the validator, cell and identity of [handle], from a new AUTH wallet. The client
+   * does not keep it: such a session is unproven, so the next operation signs in from the new head.
+   */
+  private fun signInToResubmit(handle: RecoveryHandle): Endpoint {
+    val signer = getSecret()
+    if (Crypto.generateBundleHash(signer) != handle.bundle) {
+      throw UnauthenticatedException("KnishIOClient::resubmit() - the molecule was signed by another identity")
+    }
+    SpentPositions.requireNoLogin(handle.bundle !!)
+
+    val currentUri = client.uri
+    val currentCell = cellSlug
+    dropSession(handle.uri)
+    authInProcess = true
+    client.setUri(URI.create(handle.uri))
+    client.clearAuthData()
+    cellSlug = handle.cellSlug
+    try {
+      val wallet = Wallet(signer, "AUTH", mlkemParameterSet = mlkemParameterSet, otsVersion = otsVersion)
+      val response = proposeAuthorization(signer, wallet, client.encrypt)
+      val payload = response.payload()?.takeIf { response.success() }
+        ?: throw rejectedLogin(response)
+      // Refuses a validator key other than the pinned one.
+      client.setAuthData(AuthToken.create(payload, wallet, client.encrypt).getAuthData())
+      return Endpoint(client.uri, client.authToken, client.wallet, client.pubkey, client.encrypt)
+    } finally {
+      cellSlug = currentCell
+      client.clearAuthData()
+      client.setUri(currentUri)
+      authTokenObjects[uri()]?.let { client.setAuthData(it.getAuthData()) }
+      authInProcess = false
+    }
   }
 
   /**

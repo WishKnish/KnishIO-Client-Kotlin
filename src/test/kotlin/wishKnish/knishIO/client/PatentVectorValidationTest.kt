@@ -557,7 +557,7 @@ class PatentVectorValidationTest {
          */
         private fun proposed(secret: String, operation: (KnishIOClient) -> Unit): Molecule {
             val uri = URI("https://vectors.test.knish.io/graphql")
-            val userPosition = "c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7"
+            val userPosition = Wallet.generatePosition()
             val userWallet = Wallet(secret, "USER", userPosition)
             val proposals = mutableListOf<Molecule>()
             mockkConstructor(HttpClient::class)

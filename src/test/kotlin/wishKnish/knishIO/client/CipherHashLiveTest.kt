@@ -7,7 +7,7 @@ import strikt.api.expectThat
 import strikt.assertions.contains
 import strikt.assertions.isEqualTo
 import strikt.assertions.isFalse
-import strikt.assertions.isTrue
+import wishKnish.knishIO.client.libraries.Crypto
 import wishKnish.knishIO.client.libraries.Shake256
 import java.net.URI
 
@@ -18,8 +18,8 @@ import java.net.URI
  * End-to-end: the encrypted client authenticates (conveying its AUTH source wallet's ML-KEM
  * pubkey via a signed `walletPubkey` U-atom meta), then issues an encrypted `queryBalance` — the
  * validator ML-KEM-decrypts the request, executes it, and encrypts the response back to the
- * client's ML-KEM pubkey, which the client decrypts. Asserts the encrypted result matches the
- * plaintext baseline. Run live (gated on the env var alone: skipped when it is unset, and an
+ * client's ML-KEM pubkey, which the client decrypts. Asserts that the encrypted and the plaintext
+ * reply both hold the same real wallet. Run live (gated on the env var alone: skipped when it is unset, and an
  * unreachable validator at a configured URL FAILS the test):
  * `CIPHERHASH_TEST_URL=http://localhost:8081/graphql ./gradlew test --tests …CipherHashLiveTest`
  */
@@ -71,14 +71,9 @@ class CipherHashLiveTest {
         client.disableEncryption()
         val plainResp = client.queryBalance("USER")
 
-        // The PQ transport must be transparent: not just a non-error response, but the SAME data.
-        // Same authed session → identical balance wallet → its deterministic identity fields match.
-        expectThat(encResp.success()).isEqualTo(plainResp.success())
-        expectThat(encResp.payload()?.address).isEqualTo(plainResp.payload()?.address)
-        expectThat(encResp.payload()?.position).isEqualTo(plainResp.payload()?.position)
-        expectThat(encResp.payload()?.pubkey).isEqualTo(plainResp.payload()?.pubkey)
-        expectThat(encResp.payload()?.token).isEqualTo(plainResp.payload()?.token)
-        expectThat(encResp.payload()?.bundle).isEqualTo(plainResp.payload()?.bundle)
+        // The PQ transport must be transparent: both replies hold the same real wallet of this
+        // identity, not two equally empty replies.
+        expectSameUserWallet(encResp, plainResp, Crypto.generateBundleHash(secret))
     }
 
     /**
@@ -97,9 +92,9 @@ class CipherHashLiveTest {
         client.requestAuthToken(secret = secret, encrypt = true)
         expectThat(client.getAuthToken()!!.getWallet()!!.otsVersion).isEqualTo(otsVersion())
 
-        // The encrypted transport still works for this session.
+        // The encrypted transport still works for this session, and returns its wallet.
         val encResp = client.queryBalance("USER")
-        expectThat(encResp.success()).isTrue()
+        expectSameUserWallet(encResp, encResp, Crypto.generateBundleHash(secret))
 
         // Dropping to plaintext on the same session is the silent downgrade the validator refuses.
         client.disableEncryption()
